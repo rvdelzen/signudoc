@@ -51,7 +51,9 @@ The **Deploy to Cloudflare** button in the [README](../README.md) copies the rep
 
 ### Deploying from GitHub
 
-`.github/workflows/deploy-cloudflare.yml` deploys every push to `main` that passes CI, with `wrangler deploy -c wrangler.jsonc`. It needs two secrets on the GitHub repository: `CLOUDFLARE_API_TOKEN`, a token that may edit Workers and Containers, and `CLOUDFLARE_ACCOUNT_ID`. Until the token is set, the workflow passes without deploying anything.
+`cloudflare/deploy-cloudflare.yml` deploys every push to `main` that passes CI, with `wrangler deploy -c wrangler.jsonc`. It needs two secrets on the GitHub repository: `CLOUDFLARE_API_TOKEN`, a token that may edit Workers and Containers, and `CLOUDFLARE_ACCOUNT_ID`. Until the token is set, the workflow passes without deploying anything.
+
+The workflow sits in this folder because the token used to push this branch lacks the `workflow` scope. To enable it, copy it once to `.github/workflows/deploy-cloudflare.yml`, using a token with the `workflow` scope or the GitHub web editor, and commit it.
 
 ### Cloudflare Access
 
@@ -68,7 +70,7 @@ Put Cloudflare Access over the whole hostname `sign.piialii.net`. That suits two
 
 ## Which files are for Cloudflare
 
-Nearly everything for Cloudflare is in new files: this folder, `wrangler.jsonc` and `.dev.vars.example` at the top of the repository, `.dockerignore`, `.github/workflows/deploy-cloudflare.yml`, and the storage driver in `src/lib/services/storage/s3.ts`, with its test. `README.md` has the Cloudflare button, `.gitignore` has two entries for Wrangler, and `src/lib/services/storage.ts` and `src/lib/services/storage/driver.ts` have a few lines for `STORAGE_DRIVER=s3`.
+Nearly everything for Cloudflare is in new files: this folder, `wrangler.jsonc` and `.dev.vars.example` at the top of the repository, `.dockerignore`, and the storage driver in `src/lib/services/storage/s3.ts`, with its test. `README.md` has the Cloudflare button, `.gitignore` has two entries for Wrangler, and `src/lib/services/storage.ts` and `src/lib/services/storage/driver.ts` have a few lines for `STORAGE_DRIVER=s3`.
 
 The storage driver also works away from Cloudflare: `STORAGE_DRIVER=s3` takes any S3-compatible store through `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`.
 
