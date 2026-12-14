@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sendEmail, serveStorage } from "../../cloudflare/gateways.mjs";
+import {
+  serveStorage,
+  withVisitorHeaders,
+} from "../../cloudflare/gateways.mjs";
 import { createS3StorageService } from "./services/storage/s3.ts";
 
-// The two gateways in cloudflare/worker.mjs hold every document and can
-// send email as the organization. They answer at names that only the app's
-// container can reach, which is not enough by itself: a request the app is
-// tricked into making to one of those names comes from inside too. So each
-// gateway asks for the install's token, and these tests fail if one stops.
+// The storage gateway in cloudflare/worker.mjs holds every document. It
+// answers at a name that only the app's container can reach, which is not
+// enough by itself: a request the app is tricked into making to that name
+// comes from inside too. So the gateway asks for the install's token, and
+// these tests fail if it stops.
 
 const TOKEN = "the-token-of-this-install";
 const STORAGE_URL = "http://storage.signudoc.internal/documents/a/doc.pdf";
-const EMAIL_URL = "http://email.signudoc.internal/send";
 
 // A stand-in for an R2 bucket, with the four calls the gateway makes.
 function createFakeBucket() {
@@ -47,33 +49,6 @@ function createFakeBucket() {
     },
     objects,
   };
-}
-
-// A stand-in for the Worker's email binding that records what it sent.
-function createFakeEmail() {
-  const sent: unknown[] = [];
-
-  return {
-    email: {
-      async send(message: unknown) {
-        sent.push(message);
-      },
-    },
-    sent,
-  };
-}
-
-function emailRequest(headers: Record<string, string>) {
-  return new Request(EMAIL_URL, {
-    body: JSON.stringify({
-      from: { address: "sign@acme.example", name: "Acme" },
-      subject: "Please sign",
-      text: "Please sign.",
-      to: "signer@example.com",
-    }),
-    headers: { "content-type": "application/json", ...headers },
-    method: "POST",
-  });
 }
 
 const signedAs = (accessKeyId: string) => ({
@@ -163,36 +138,23 @@ test("the app's storage driver gets through with the token, and not without it",
   assert.equal(objects.has("a/doc.pdf"), false);
 });
 
-test("email refuses a request without the token and sends nothing", async () => {
-  const { email, sent } = createFakeEmail();
-
-  const attempts: Array<[Record<string, string>, string | undefined]> = [
-    [{}, TOKEN],
-    [{ authorization: "Bearer a-guess" }, TOKEN],
-    [{ authorization: `Bearer ${TOKEN}x` }, TOKEN],
-    [signedAs(TOKEN), TOKEN],
-    [{ authorization: `Bearer ${TOKEN}` }, undefined],
-    [{ authorization: `Bearer ${TOKEN}` }, ""],
-    [{ authorization: "Bearer undefined" }, undefined],
-  ];
-
-  for (const [headers, token] of attempts) {
-    const response = await sendEmail(emailRequest(headers), email, token);
-
-    assert.equal(response.status, 403, JSON.stringify(headers));
-  }
-
-  assert.equal(sent.length, 0);
-});
-
-test("email sends for a request that carries the token", async () => {
-  const { email, sent } = createFakeEmail();
-  const response = await sendEmail(
-    emailRequest({ authorization: `Bearer ${TOKEN}` }),
-    email,
-    TOKEN,
+test("the visitor's address reaches the app under the headers it reads", () => {
+  const forwarded = withVisitorHeaders(
+    new Request("https://sign.example.com/sign/abc", {
+      headers: {
+        "cf-connecting-ip": "203.0.113.7",
+        "x-forwarded-for": "198.51.100.1",
+        "x-signudoc-origin": "https://evil.example",
+      },
+    }),
   );
 
-  assert.equal(response.status, 200);
-  assert.equal(sent.length, 1);
+  assert.equal(forwarded.headers.get("cf-connecting-ip"), "203.0.113.7");
+  assert.equal(forwarded.headers.get("x-forwarded-for"), "203.0.113.7");
+  assert.equal(forwarded.headers.get("x-forwarded-host"), "sign.example.com");
+  assert.equal(forwarded.headers.get("x-forwarded-proto"), "https");
+  assert.equal(
+    forwarded.headers.get("x-signudoc-origin"),
+    "https://sign.example.com",
+  );
 });

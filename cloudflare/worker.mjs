@@ -1,22 +1,26 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 
-import { BUCKET_PLACEHOLDER, sendEmail, serveStorage } from "./gateways.mjs";
+import {
+  BUCKET_PLACEHOLDER,
+  serveStorage,
+  withVisitorHeaders,
+} from "./gateways.mjs";
 
 // Runs SignuDoc on Cloudflare. The app itself is the Next.js server in a
 // container (see ./Dockerfile). This Worker is the front door: it starts
 // the container when a request arrives, passes every request to it, and
 // calls the daily cleanup on a schedule.
 //
-// It also gives the app its documents and its email without any Cloudflare
-// keys. The app asks for both over plain HTTP at two names that exist only
-// inside the container. Requests to those names never leave Cloudflare:
-// they are handed to the two gateways below, which use this Worker's own R2
-// bucket and email binding.
+// It also gives the app its documents without any Cloudflare keys. The app
+// asks for them over plain HTTP at a name that exists only inside the
+// container. Requests to that name never leave Cloudflare: they are handed
+// to the storage gateway below, which uses this Worker's own R2 bucket.
+// Email goes out through SMTP (see cloudflare/README.md).
 //
-// The gateways answer only a request that carries this install's gateway
+// The gateway answers only a request that carries this install's gateway
 // token (see ./gateways.mjs). The token is made here and given to the app
 // when its container starts, so a request the app is tricked into making to
-// one of those names is refused.
+// that name is refused.
 //
 // Plain JavaScript, so the app's own typecheck leaves it alone.
 
@@ -30,19 +34,11 @@ const STARTUP_ATTEMPTS = 300;
 const INSTANCE_NAME = "app";
 
 const STORAGE_HOST = "storage.signudoc.internal";
-const EMAIL_HOST = "email.signudoc.internal";
 
 /** The app's document storage, on this Worker's R2 bucket. */
 export class StorageGateway extends WorkerEntrypoint {
   fetch(request) {
     return serveStorage(request, this.env.DOCUMENTS, this.ctx.props?.token);
-  }
-}
-
-/** The app's outgoing email, on this Worker's email binding. */
-export class EmailGateway extends WorkerEntrypoint {
-  fetch(request) {
-    return sendEmail(request, this.env.EMAIL, this.ctx.props?.token);
   }
 }
 
@@ -129,7 +125,7 @@ export class SignuDocApp extends DurableObject {
     return secret;
   }
 
-  /** What the app must present to the two gateways. */
+  /** What the app must present to the storage gateway. */
   gatewayToken() {
     return this.storedSecret("gatewayToken");
   }
@@ -142,15 +138,20 @@ export class SignuDocApp extends DurableObject {
       // The address the site was first opened at. Set APP_URL on the
       // Worker to use another, such as a domain of your own.
       APP_URL: (await this.ctx.storage.get("appUrl")) ?? "",
-      // Signs sessions.
+      // Signs sessions and derives the seal key. Set BETTER_AUTH_SECRET as
+      // a Worker secret: it has to stay the same for the life of the
+      // install, and this stored one is only a fallback for a first try.
       BETTER_AUTH_SECRET: await this.storedSecret("authSecret"),
-      // Documents and email through the gateways above. Both drivers send
-      // the gateway token with every request: the email driver as its API
-      // token, the storage driver as its access key id.
-      CLOUDFLARE_ACCOUNT_ID: "internal",
-      CLOUDFLARE_EMAIL_API_TOKEN: gatewayToken,
-      CLOUDFLARE_EMAIL_API_URL: `http://${EMAIL_HOST}/send`,
-      EMAIL_DRIVER: "cloudflare",
+      // Email through Cloudflare Email Service over SMTP. The login is the
+      // word "api_token" and the password a Cloudflare API token with
+      // Email Sending: Edit, set as the SMTP_PASSWORD secret.
+      EMAIL_DRIVER: "smtp",
+      SMTP_HOST: "smtp.mx.cloudflare.net",
+      SMTP_PORT: "465",
+      SMTP_SECURE: "true",
+      SMTP_USERNAME: "api_token",
+      // Documents through the storage gateway above, which takes the
+      // gateway token as the storage driver's access key id.
       S3_ACCESS_KEY_ID: gatewayToken,
       S3_BUCKET: BUCKET_PLACEHOLDER,
       S3_ENDPOINT: `http://${STORAGE_HOST}`,
@@ -191,17 +192,13 @@ export class SignuDocApp extends DurableObject {
     }
 
     if (!container.running) {
-      // Intercepts last until the container stops, so they are set at
-      // every start. Each gateway is told the token to ask for.
+      // The intercept lasts until the container stops, so it is set at
+      // every start. The gateway is told the token to ask for.
       const props = { token: await this.gatewayToken() };
 
       await container.interceptOutboundHttp(
         STORAGE_HOST,
         this.ctx.exports.StorageGateway({ props }),
-      );
-      await container.interceptOutboundHttp(
-        EMAIL_HOST,
-        this.ctx.exports.EmailGateway({ props }),
       );
 
       console.log(`Starting the SignuDoc container for ${env.APP_URL}.`);
@@ -261,18 +258,7 @@ export class SignuDocApp extends DurableObject {
 
 const worker = {
   async fetch(request, env) {
-    const forwarded = new Request(request);
-    const url = new URL(request.url);
-
-    // The visitor's address as Cloudflare saw it, replacing whatever the
-    // visitor sent under the same name. SignuDoc's rate limits count by it.
-    forwarded.headers.set(
-      "x-forwarded-for",
-      request.headers.get("cf-connecting-ip") ?? "",
-    );
-    forwarded.headers.set("x-forwarded-host", url.host);
-    forwarded.headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
-    forwarded.headers.set("x-signudoc-origin", url.origin);
+    const forwarded = withVisitorHeaders(request);
 
     return env.APP.getByName(INSTANCE_NAME).fetch(forwarded);
   },

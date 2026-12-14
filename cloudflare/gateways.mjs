@@ -1,11 +1,11 @@
-// What the two gateways in ./worker.mjs do with a request from the app.
+// What the storage gateway in ./worker.mjs does with a request from the app.
 // Kept apart from the Worker so the tests can run it in Node (see
 // src/lib/cloudflare-gateways.test.ts).
 //
-// Both gateways take the same token, made once for each install and given
-// to the app when its container starts. Being inside the container is not
-// enough: a request the app is tricked into making to one of the gateway
-// names carries no token, and is refused.
+// The gateway takes a token, made once for each install and given to the app
+// when its container starts. Being inside the container is not enough: a
+// request the app is tricked into making to the gateway name carries no
+// token, and is refused.
 
 // The app's S3 driver puts a bucket name first in every path. There is one
 // bucket, the one bound to the Worker, so the name is only a placeholder.
@@ -44,11 +44,6 @@ function storageToken(request) {
   return /^AWS4-HMAC-SHA256 Credential=([^/,\s]+)\//.exec(
     request.headers.get("authorization") ?? "",
   )?.[1];
-}
-
-/** The token in a request from the app's email driver: a bearer token. */
-function emailToken(request) {
-  return /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
 }
 
 /**
@@ -123,76 +118,22 @@ export async function serveStorage(request, bucket, token) {
   }
 }
 
-function fromBase64(value) {
-  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
-}
-
-function errorAnswer(status, message) {
-  return Response.json(
-    { errors: [{ message }], result: null, success: false },
-    { status },
-  );
-}
-
 /**
- * The app's outgoing email, on an email binding. It takes the request the
- * app's Cloudflare email driver makes (the shape of the Email Service REST
- * API, see src/lib/services/email-cloudflare.ts) and answers in the same
- * shape.
+ * A copy of a visitor's request with the headers the app reads the visitor
+ * from. The address is the one Cloudflare saw, replacing whatever the
+ * visitor sent under the same names. SignuDoc's rate limits and audit trail
+ * use it, through CLIENT_IP_HEADER=cf-connecting-ip (see wrangler.jsonc).
  */
-export async function sendEmail(request, email, token) {
-  if (!holdsToken(emailToken(request), token)) {
-    return errorAnswer(403, "Authentication error.");
-  }
+export function withVisitorHeaders(request) {
+  const forwarded = new Request(request);
+  const url = new URL(request.url);
+  const clientIp = request.headers.get("cf-connecting-ip") ?? "";
 
-  if (request.method !== "POST") {
-    return errorAnswer(405, "Method not allowed.");
-  }
+  forwarded.headers.set("cf-connecting-ip", clientIp);
+  forwarded.headers.set("x-forwarded-for", clientIp);
+  forwarded.headers.set("x-forwarded-host", url.host);
+  forwarded.headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
+  forwarded.headers.set("x-signudoc-origin", url.origin);
 
-  const message = await request.json().catch(() => null);
-
-  if (!message || typeof message !== "object") {
-    return errorAnswer(400, "Invalid email request.");
-  }
-
-  try {
-    await email.send({
-      ...(message.attachments?.length
-        ? {
-            attachments: message.attachments.map((attachment) => ({
-              content: fromBase64(attachment.content),
-              disposition: attachment.disposition ?? "attachment",
-              filename: attachment.filename,
-              type: attachment.type,
-            })),
-          }
-        : {}),
-      from:
-        typeof message.from === "string"
-          ? message.from
-          : { email: message.from.address, name: message.from.name },
-      ...(message.html ? { html: message.html } : {}),
-      ...(message.reply_to ? { replyTo: message.reply_to } : {}),
-      subject: message.subject,
-      text: message.text,
-      to: message.to,
-    });
-  } catch (error) {
-    const text = error instanceof Error ? error.message : String(error);
-    const code = error?.code ?? "";
-
-    // The driver tries again after a 429 or a 5xx, and gives up on
-    // anything else. Only a rate limit is worth another try.
-    return errorAnswer(code === "E_RATE_LIMIT_EXCEEDED" ? 429 : 400, text);
-  }
-
-  return Response.json({
-    errors: [],
-    result: {
-      delivered: [],
-      permanent_bounces: [],
-      queued: [message.to].flat(),
-    },
-    success: true,
-  });
+  return forwarded;
 }
