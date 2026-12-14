@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <strong>SignuDoc also runs on Cloudflare</strong>, in a container, with documents in R2 and email through Cloudflare.<br><br>
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/SignuDoc"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a><br>
+  <strong>SignuDoc also runs on Cloudflare</strong>, in a container, with documents in R2 and email through Cloudflare Email Service (SMTP).<br><br>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/rvdelzen/signudoc"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a><br>
   <sub>or <a href="docs/deploy-to-cloudflare-with-an-agent.md">copy this to your LLM</a> · <a href="cloudflare/README.md">what you need and how it works</a></sub><br>
 </p>
 

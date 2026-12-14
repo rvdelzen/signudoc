@@ -7,10 +7,11 @@ The person you are working for is called "the person" below.
 ## Before you start
 
 - The browser should already be signed in to the person's **Cloudflare** account and to the **GitHub** account Cloudflare will copy SignuDoc into. If a sign-in page or a security check appears, stop and ask the person to complete it. Never type a password, a one-time code or a passkey prompt for them unless they give you that job.
+- The site is served at `https://sign.piialii.net` (set in `wrangler.jsonc`), so that domain must be on the same Cloudflare account. `workers.dev` and preview addresses are off on purpose.
 - The Cloudflare account must be on the **Workers Paid** plan. Containers and Email Sending are not on the free plan. If a screen asks to upgrade, add a card or start a trial, stop and ask the person.
 - SignuDoc needs a **Postgres database**, and Cloudflare has none to create. Ask the person where it should come from. [Neon](https://neon.com)'s free plan is enough. If they want you to create it, the browser must be signed in to that provider too.
 - Ask the person for these before you begin, so you are not stopped half way:
-  1. **The domain email should come from**, which must be a domain on their Cloudflare account, for example `acme.com`. A `sign.` subdomain (`sign.acme.com`) keeps this site's email apart from the organization's own. If they have none yet, email can wait.
+  1. **The sending domain**, which must be a domain on their Cloudflare account with Email Sending turned on, and the `EMAIL_FROM` address on it, such as `documents@sign.piialii.net`. If they have none yet, email can wait.
   2. **The organization's name**, as signers should see it.
   3. **The support email address** signers and staff should write to for help.
   4. **The administrator's name and email address.** The person creates the password themselves at step 6, or tells you to use their password manager.
@@ -27,7 +28,7 @@ Keep it on the clipboard for step 3. It contains the database password, so never
 Open this address (it is the "Deploy to Cloudflare" button in the [README](../README.md)):
 
 ```
-https://deploy.workers.cloudflare.com/?url=https://github.com/NYLLON-SOFTWARE/SignuDoc
+https://deploy.workers.cloudflare.com/?url=https://github.com/rvdelzen/signudoc
 ```
 
 ## 3. Fill in the one screen
@@ -37,9 +38,9 @@ Cloudflare shows a single setup screen. On it:
 1. **Git account and repository.** Choose the person's GitHub account (or the organization they name) and keep the name `signudoc` unless it is taken. A private repository is fine. If Cloudflare asks to install or authorize its GitHub app, that is expected; if GitHub asks the person to confirm with a passkey or code, hand over to them.
 2. **Project name.** Keep `signudoc`. It becomes part of the site's first address.
 3. **R2 bucket.** Keep the name offered, or choose another if it is taken. It is where documents are kept.
-4. **`DATABASE_URL`.** Paste the connection string from step 1.
+4. **Secrets.** Paste the connection string from step 1 as `DATABASE_URL`. Ask the person for `BETTER_AUTH_SECRET` (32 characters or more, kept for good, because the seal key derives from it), `CRON_SECRET`, `SETUP_TOKEN` and `SMTP_PASSWORD` (a Cloudflare API token with Email Sending: Edit). Do not make them up and keep them: the person generates them. If the screen has no field for one, add it as a Worker secret after the deploy.
 5. **Build command.** Leave it empty, and clear it if Cloudflare filled one in. The app is built inside its container image during the deploy.
-6. **Deploy command.** `npx wrangler deploy`.
+6. **Deploy command.** `npx wrangler deploy -c wrangler.jsonc`.
 
 If the screen asks for any other value, leave it empty. SignuDoc works the rest out itself.
 
@@ -47,13 +48,13 @@ If the screen asks for any other value, leave it empty. SignuDoc works the rest 
 
 Start the deployment and wait. The first one builds a container image and usually takes five to ten minutes.
 
-- **Success.** Cloudflare shows the new Worker with its address, `https://signudoc.<subdomain>.workers.dev`. Go to step 5.
+- **Success.** Cloudflare shows the new Worker on `https://sign.piialii.net`. Go to step 5.
 - **A message about Containers, a plan or billing.** The account is not on Workers Paid. Stop and tell the person.
 - **The build fails with a log.** Do not redeploy in a loop. Copy the last 30 or so lines of the build log and give them to the person.
 
 ## 5. Open the new site
 
-Open the Worker's address. Do this straight away: a new install belongs to whoever sets it up first.
+Open `https://sign.piialii.net`. If Cloudflare Access is in front of it, the person signs in through it. Do this straight away: a new install belongs to whoever sets it up first.
 
 - **An error, or nothing for a minute.** Cloudflare is still preparing the container after a first deployment. Wait two minutes and reload. Try up to five times before you report it.
 - **It opens on `/setup`.** Go to step 6.
@@ -68,27 +69,26 @@ On the setup page:
 3. Enter the **administrator's name** and **email**. Let the person type the password, or use their password manager if they told you to. Never make one up and keep it.
 4. Finish setup. You are signed in as the administrator.
 
-## 7. Turn on email
+## 7. Turn on email and check the install
 
-Skip this step if the person has no sending domain yet, and say so in your report.
+Skip the email part if the person has no sending domain yet, and say so in your report.
 
-1. In the Cloudflare dashboard, turn on **Email Sending** for the domain or subdomain the person gave you. Cloudflare adds the DNS records itself when the domain is on the same account.
-2. In SignuDoc, open **Settings, Organization**. Enter an address at that domain in **Send email from**, such as `documents@sign.acme.com`, and save.
-3. Under **Email setup**, send a test email. Then:
-   - **"Email is working".** Email is ready. Ask the person to check that the message arrived, and to look in spam.
-   - **A message that the sending domain could not be found.** Email Sending is not on for the domain in the address. Check step 7.1 and the spelling of the address.
+1. In the Cloudflare dashboard, turn on **Email Sending** for the sending domain. Cloudflare adds the DNS records itself when the domain is on the same account.
+2. Email goes out over SMTP (`smtp.mx.cloudflare.net`, port 465, user `api_token`, password the `SMTP_PASSWORD` secret). In SignuDoc, open **Settings, Organization**, check that **Send email from** is the `EMAIL_FROM` address, and send a test email. If the page says email is working, ask the person to check that it arrived, and to look in spam. A login error means `SMTP_PASSWORD` is wrong or the token lacks Email Sending: Edit.
+3. Sign a test document and check in its audit trail that the recorded IP address is the person's own.
+4. Open `/verify` and verify the sealed PDF.
 
-Some labels on these pages still say "Resend". This copy sends through Cloudflare.
+Cloudflare Access over the whole hostname is fine for named signers. If signers outside the list are added, the bypass paths are in [SignuDoc on Cloudflare](../cloudflare/README.md#cloudflare-access).
 
 ## 8. Report back
 
 Tell the person:
 
 - the site's address and the GitHub repository it deploys from,
-- whether the test email was sent, and from which address,
+- whether the test email was sent, and from which address, and the result of the audit-trail IP check and `/verify`,
 - anything you could not do, and why.
 
-Then point them to [SignuDoc on Cloudflare](../cloudflare/README.md) for their own web address, `SETUP_TOKEN`, and keeping the install up to date.
+Then point them to [SignuDoc on Cloudflare](../cloudflare/README.md) for Access and keeping the install up to date.
 
 ## Rules for the agent
 
