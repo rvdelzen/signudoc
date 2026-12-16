@@ -1,0 +1,69 @@
+// Runs SignuDoc on Cloudflare. See cloudflare/README.md.
+//
+// This file is at the top of the repository because the "Deploy to
+// Cloudflare" button, and Cloudflare's own builds, look for it here.
+{
+  "name": "signudoc",
+  "main": "cloudflare/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  // Only the custom domain below. A workers.dev or preview address would
+  // reach the app without passing Cloudflare Access.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "sign.piialii.net", "custom_domain": true }],
+
+  // The app, built from the repository into a container image.
+  "containers": [
+    {
+      "class_name": "SignuDocApp",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "app": {
+          "dockerfile": "./cloudflare/Dockerfile",
+          "build_context": ".",
+        },
+      },
+    },
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "APP", "class_name": "SignuDocApp" }],
+  },
+  "exports": {
+    "SignuDocApp": { "type": "durable-object", "storage": "sqlite" },
+  },
+
+  // Where documents are kept. Private: nothing in it has a public address.
+  "r2_buckets": [
+    { "binding": "DOCUMENTS", "bucket_name": "signudoc-documents" },
+  ],
+
+  // The daily cleanup, at the hour vercel.json uses (09:00 UTC).
+  "triggers": { "crons": ["0 9 * * *"] },
+
+  // Settings that are not secret. Every variable and secret on this Worker
+  // also reaches the app as an environment variable.
+  "vars": {
+    "APP_URL": "https://sign.piialii.net",
+    // The Worker writes the visitor's address to this header.
+    "CLIENT_IP_HEADER": "cf-connecting-ip",
+    "STRICT_SECRETS": "1",
+    "SEAL_TIMESTAMP_URL": "http://timestamp.digicert.com",
+    // Email through Cloudflare Email Service over SMTP. Set EMAIL_FROM to an
+    // address on a domain with Email Sending turned on.
+    "EMAIL_DRIVER": "smtp",
+    "SMTP_HOST": "smtp.mx.cloudflare.net",
+    "SMTP_PORT": "465",
+    "SMTP_SECURE": "true",
+    "SMTP_USERNAME": "api_token",
+  },
+
+  // Secrets, set with `npx wrangler secret put <NAME>` and never kept here:
+  //   DATABASE_URL         Postgres, with connection pooling turned off
+  //   BETTER_AUTH_SECRET   32 characters or more, and never changed: the
+  //                        key that seals documents is derived from it
+  //   CRON_SECRET          sent by the daily cleanup as a bearer token
+  //   SETUP_TOKEN          asked for by the first-run setup page
+  //   SMTP_PASSWORD        a Cloudflare API token with Email Sending: Edit
+  // EMAIL_FROM can be a secret or a variable.
+}
